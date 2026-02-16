@@ -13,25 +13,16 @@ html, body, #root {
   background: #0f0f0f;
 }
 
-/* Scrollbar styling for message nodes */
-::-webkit-scrollbar {
-  width: 4px;
-}
-::-webkit-scrollbar-track {
-  background: transparent;
-}
-::-webkit-scrollbar-thumb {
-  background: #444;
-  border-radius: 2px;
-}
-::-webkit-scrollbar-thumb:hover {
-  background: #555;
-}
-
 /* React Flow overrides */
 .react-flow__node {
   cursor: grab;
 }
 .react-flow__node:active {
   cursor: grabbing;
+}
+
+/* Let pair and input nodes grow with content */
+.react-flow__node-pairNode,
+.react-flow__node-inputNode {
+  height: auto !important;
 }

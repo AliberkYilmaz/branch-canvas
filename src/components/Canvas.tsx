@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ReactFlow,
   MiniMap,
@@ -6,66 +6,112 @@ import {
   BackgroundVariant,
   useReactFlow,
   ReactFlowProvider,
+  applyNodeChanges,
 } from '@xyflow/react';
-import type { NodeTypes } from '@xyflow/react';
+import type { Node, NodeTypes, NodeChange } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 
-import MessageNodeComponent from './MessageNodeComponent';
-import InputBar from './InputBar';
+import PairNodeComponent from './PairNodeComponent';
+import InputNodeComponent from './InputNodeComponent';
 import ClearButton from './ClearButton';
+import UpdateBanner from './UpdateBanner';
 import { useChatStore } from '../hooks/useChatStore';
 import { layoutTree } from '../utils/layout';
 
 const nodeTypes: NodeTypes = {
-  messageNode: MessageNodeComponent,
+  pairNode: PairNodeComponent,
+  inputNode: InputNodeComponent,
 };
 
 function CanvasInner() {
-  const { state, isLoading, send, selectNode, clearAll } = useChatStore();
+  const {
+    state, loadingNodeIds, send, selectNode, clearAll, openInputs, activateInput, closeInput, deletePair,
+    availableModels, selectedModel, setSelectedModel,
+  } = useChatStore();
   const { fitView } = useReactFlow();
-  const [branchTarget, setBranchTarget] = useState<string | null>(null);
 
-  const handleBranch = useCallback((nodeId: string) => {
-    selectNode(nodeId);
-    setBranchTarget(nodeId);
-  }, [selectNode]);
+  const handleActivateInput = useCallback(
+    (assistantNodeId: string) => {
+      activateInput(assistantNodeId);
+    },
+    [activateInput]
+  );
 
-  const handleSelect = useCallback((nodeId: string) => {
-    selectNode(nodeId);
-    setBranchTarget(null);
-  }, [selectNode]);
+  const handleSelect = useCallback(
+    (nodeId: string) => {
+      selectNode(nodeId);
+    },
+    [selectNode]
+  );
 
-  const handleSend = useCallback(async (text: string) => {
-    await send(text, branchTarget ?? undefined);
-    setBranchTarget(null);
+  const handleDelete = useCallback(
+    (pairId: string) => {
+      deletePair(pairId);
+    },
+    [deletePair]
+  );
+
+  // Compute layout (positions + edges) — only recalculates when data changes
+  const layoutResult = useMemo(
+    () => layoutTree(state.nodes, state.rootId, state.selectedNodeId, loadingNodeIds, openInputs),
+    [state.nodes, state.rootId, state.selectedNodeId, loadingNodeIds, openInputs]
+  );
+
+  // Internal node state that React Flow can mutate during drag
+  const [internalNodes, setInternalNodes] = useState<Node[]>([]);
+
+  // Sync layout → internal nodes (resets positions on new messages, etc.)
+  useEffect(() => {
+    setInternalNodes(layoutResult.flowNodes);
     setTimeout(() => fitView({ duration: 300, padding: 0.2 }), 100);
-  }, [send, branchTarget, fitView]);
+  }, [layoutResult, fitView]);
 
-  const handleCancelBranch = useCallback(() => {
-    setBranchTarget(null);
+  // Let React Flow update positions during drag
+  const onNodesChange = useCallback((changes: NodeChange[]) => {
+    setInternalNodes((nds) => applyNodeChanges(changes, nds));
   }, []);
 
-  const { flowNodes, flowEdges } = useMemo(() => {
-    const result = layoutTree(state.nodes, state.rootId, state.selectedNodeId);
-    // Inject callbacks into node data
-    return {
-      flowNodes: result.flowNodes.map((n) => ({
+  // Inject fresh callbacks on top of position-tracked nodes
+  const flowNodes = useMemo(
+    () =>
+      internalNodes.map((n) => ({
         ...n,
         data: {
           ...n.data,
-          onBranch: handleBranch,
-          onSelect: handleSelect,
+          ...(n.type === 'pairNode'
+            ? { onActivateInput: handleActivateInput, onSelect: handleSelect, onDelete: handleDelete }
+            : {}),
+          ...(n.type === 'inputNode' && n.data.inputId
+            ? {
+                onSend: (text: string, model: string) => {
+                  closeInput(n.data.inputId as string);
+                  send(text, n.data.parentId as string, model);
+                },
+                onClose: () => closeInput(n.data.inputId as string),
+                availableModels,
+                selectedModel,
+                onModelChange: setSelectedModel,
+              }
+            : {}),
+          ...(n.type === 'inputNode' && !n.data.inputId
+            ? {
+                onSend: (text: string, model: string) => send(text, undefined, model),
+                availableModels,
+                selectedModel,
+                onModelChange: setSelectedModel,
+              }
+            : {}),
         },
       })),
-      flowEdges: result.flowEdges,
-    };
-  }, [state.nodes, state.rootId, state.selectedNodeId, handleBranch, handleSelect]);
+    [internalNodes, handleActivateInput, handleSelect, handleDelete, closeInput, send, availableModels, selectedModel, setSelectedModel]
+  );
 
   return (
     <div className="w-screen h-screen bg-[#0f0f0f]">
       <ReactFlow
         nodes={flowNodes}
-        edges={flowEdges}
+        edges={layoutResult.flowEdges}
+        onNodesChange={onNodesChange}
         nodeTypes={nodeTypes}
         fitView
         fitViewOptions={{ padding: 0.3 }}
@@ -81,20 +127,14 @@ function CanvasInner() {
         <Background variant={BackgroundVariant.Dots} gap={24} size={1} color="#1a1a1a" />
         <MiniMap
           position="bottom-right"
-          style={{ bottom: 80, right: 16 }}
-          nodeColor={(n) => (n.data?.role === 'assistant' ? '#ffffff' : '#3b82f6')}
+          nodeColor={(n) => (n.type === 'inputNode' ? '#60a5fa' : '#3b82f6')}
           maskColor="rgba(0,0,0,0.7)"
           className="!bg-[#1a1a1a] !border-gray-800 rounded-lg"
         />
       </ReactFlow>
 
       <ClearButton onClear={clearAll} />
-      <InputBar
-        onSend={handleSend}
-        isLoading={isLoading}
-        branchTarget={branchTarget}
-        onCancelBranch={handleCancelBranch}
-      />
+      <UpdateBanner />
     </div>
   );
 }
